@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# gh commit — stage all changes and commit. Never force, rebase or reset.
+set -euo pipefail
+
+if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
+  cat <<'USAGE'
+Usage: gh commit [-m "message"] | -- <git-commit args>
+Stage all changes and commit. Never force, rebase or reset.
+USAGE
+  exit 0
+fi
+
+if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  echo "error: gh commit must run inside a git work tree" >&2
+  exit 1
+fi
+
+repo=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+printf 'repo: %s\n' "$repo"
+
+if [ "${1:-}" = "--" ]; then
+  shift
+  git commit "$@"
+else
+  git add -A
+  git commit "$@"
+fi

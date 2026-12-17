@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# gh push — push to Gitea origin only. Use --github to opt in to the mirror push.
+# Never force-push.
+set -euo pipefail
+
+if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
+  cat <<'USAGE'
+Usage: gh push [--github] [--gitea-only] [--tags] [--branch <name>]
+Push the current branch to Gitea origin. GitHub is opt-in only.
+USAGE
+  exit 0
+fi
+
+github_opt_in=0
+tags=0
+branch=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --github) github_opt_in=1 ;;
+    --gitea-only) : ;; # compatibility alias; Gitea-only is already the default
+    --tags) tags=1 ;;
+    --branch)
+      shift
+      branch="${1:-}"
+      if [ -z "$branch" ]; then echo "error: --branch needs a value" >&2; exit 1; fi
+      ;;
+    *) echo "error: unknown flag $1" >&2; exit 1 ;;
+  esac
+  shift
+done
+
+if [ -z "$branch" ]; then
+  branch=$(git branch --show-current)
+fi
+if [ -z "$branch" ]; then
+  echo "error: no current branch; pass --branch <name>" >&2
+  exit 1
+fi
+
+origin_url=$(git remote get-url origin 2>/dev/null || true)
+if [[ "$origin_url" == *"github.com"* || "$origin_url" == *"gitlab"* || "$origin_url" != *":10009/"* ]]; then
+  echo "error: origin must be a Gitea forge URL on port 10009 (got: ${origin_url:-none})" >&2
+  exit 1
+fi
+
+echo "Gitea origin: $origin_url"
+github_repo_slug() {
+  local url="$1"
+  url="${url#https://github.com/}"
+  url="${url#git@github.com:}"
+  url="${url%.git}"
+  printf '%s' "$url"
+}
+
+ensure_github_private() {
+  local url="$1"
+  local slug
+  slug=$(github_repo_slug "$url")
+  if [ -z "$slug" ] || [[ "$slug" != */* ]]; then
+    echo "warning: cannot determine GitHub repo slug from $url; refusing mirror push" >&2
+    return 1
+  fi
+  if ! command -v gh >/dev/null 2>&1; then
+    echo "warning: gh not installed; cannot verify GitHub visibility for $slug (ADR 0009 requires private archive)" >&2
+    return 1
+  fi
+  local vis
+  vis=$(gh repo view "$slug" --json visibility -q .visibility 2>/dev/null || true)
+  if [ -z "$vis" ]; then
+    echo "error: cannot verify GitHub visibility for $slug (auth missing or repo inaccessible). Refusing mirror push; set GH_TOKEN and ensure repo is private." >&2
+    return 1
+  fi
+  if [ "$vis" != "PRIVATE" ]; then
+    echo "error: GitHub repo $slug is $vis; ADR 0009 requires a private archive. Refusing mirror push." >&2
+    echo "fix: gh repo edit $slug --visibility private --accept-visibility-change-consequences" >&2
+    return 1
+  fi
+  echo "GitHub visibility: PRIVATE ($slug)"
+}
+
+if [ "$github_opt_in" -eq 1 ]; then
+  github_url=$(git remote get-url github 2>/dev/null || true)
+  echo "GitHub mirror: ${github_url:-absent}"
+  if [ -n "$github_url" ]; then
+    ensure_github_private "$github_url"
+  fi
+fi
+
+git push origin "$branch"
+
+if [ "$github_opt_in" -eq 1 ]; then
+  if [ -n "$github_url" ]; then
+    git push github "$branch"
+  else
+    echo "warning: github remote absent; skipped mirror push" >&2
+  fi
+fi
+
+if [ "$tags" -eq 1 ]; then
+  git push origin --tags
+  if [ "$github_opt_in" -eq 1 ] && [ -n "$github_url" ]; then
+    git push github --tags
+  fi
+fi
